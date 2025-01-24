@@ -2,6 +2,8 @@ from flask import Blueprint, g, request, Response, jsonify, stream_with_context
 from app.web.hooks import login_required, load_model
 from app.web.db.models import Pdf, Conversation
 from app.chat import build_chat, ChatArgs
+from app.chat.memories import memory
+from langchain_core.messages import HumanMessage, AIMessage
 
 bp = Blueprint("conversation", __name__, url_prefix="/api/conversations")
 
@@ -10,7 +12,20 @@ bp = Blueprint("conversation", __name__, url_prefix="/api/conversations")
 @login_required
 @load_model(Pdf, lambda r: r.args.get("pdf_id"))
 def list_conversations(pdf):
-    return [c.as_dict() for c in pdf.conversations]
+    c_dict = [c.as_dict() for c in pdf.conversations]
+    for c in c_dict:
+        config = {"configurable": {"thread_id": c["id"]}}
+        checkpoint_tuple = memory.get_tuple(config)
+        # print(checkpoint_tuple)
+        if checkpoint_tuple:
+            for message in checkpoint_tuple[1]["channel_values"]["messages"]:
+                if message.content:
+                    # print(message.content)
+                    if isinstance(message, HumanMessage):
+                        c["messages"].append({"role": "human", "content": message.content})
+                    elif isinstance(message, AIMessage):
+                        c["messages"].append({"role": "ai", "content": message.content})
+    return c_dict
 
 
 @bp.route("/", methods=["POST"])
@@ -42,14 +57,23 @@ def create_message(conversation):
         },
     )
 
-    chat = build_chat(chat_args)
+    return Response(
+        stream_with_context(build_chat(chat_args, input)), mimetype="text/event-stream"
+    )
 
-    if not chat:
+    graph = build_chat(chat_args, input)
+
+    if not graph:
         return "Chat not yet implemented!"
 
-    if streaming:
-        return Response(
-            stream_with_context(chat.stream(input)), mimetype="text/event-stream"
-        )
-    else:
-        return jsonify({"role": "assistant", "content": chat.run(input)})
+    
+
+    
+
+
+    # if streaming:
+    #     return Response(
+    #         stream_with_context(chat.stream(input)), mimetype="text/event-stream"
+    #     )
+    # else:
+    #     return jsonify({"role": "assistant", "content": chat.run(input)})
