@@ -17,6 +17,9 @@ langchain-pinecone = "*"
 langchain-community = "*"
 langgraph = "*"
 langgraph-checkpoint-sqlite = "*"
+langgraph-checkpoint-postgres = "*"
+psycopg = "*"
+psycopg-pool = "*"
 openai = "==1.58.1"
 python-dotenv = "==1.0.0"
 werkzeug = "==2.3.1"
@@ -31,7 +34,6 @@ backoff = "==2.2.1"
 redis = "==5.0.0"
 colorama = "*"
 gunicorn = "*"
-psycopg2-binary = "*"
 
 [dev-packages]
 

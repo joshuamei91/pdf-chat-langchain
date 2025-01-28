@@ -3,13 +3,13 @@ from langchain_openai import ChatOpenAI
 from app.chat.models import ChatArgs
 from app.chat.vector_stores import retriever_map
 from app.chat.llms import llm_map
-from app.chat.memories import memory_map
 from app.chat.chains.retrieval import StreamingConversationalRetrievalChain
 from app.web.api import (
     set_conversation_components,
     get_conversation_components
 )
 from app.chat.score import random_component_by_score
+from app.web.config import Config
 
 from functools import partial
 from typing import Literal
@@ -19,6 +19,8 @@ from langchain_core.messages import SystemMessage
 from langgraph.prebuilt import ToolNode, tools_condition
 from langchain_core.runnables.config import RunnableConfig
 from langchain_core.messages import HumanMessage
+from langgraph.checkpoint.postgres import PostgresSaver
+from psycopg_pool import ConnectionPool
 
 def select_component(
     component_type, component_map, chat_args
@@ -48,46 +50,57 @@ def build_chat(chat_args: ChatArgs, input: str):
         llm_map,
         chat_args
     )
-    memory_name, memory = select_component(
-        "memory",
-        memory_map,
-        chat_args
-    )
     set_conversation_components(
         chat_args.conversation_id,
         llm=llm_name,
         retriever=retriever_name,
-        memory=memory_name
+        memory="postgres_saver"
     )
 
-    graph_builder = StateGraph(MessagesState)
-    graph_builder.add_node("query_or_respond", partial(query_or_respond, llm=llm))
-    graph_builder.add_node(tools)
-    graph_builder.add_node("generate", partial(generate, llm=llm))
+    connection_kwargs = {
+        "autocommit": True,
+        "prepare_threshold": 0,
+    }
 
-    graph_builder.set_entry_point("query_or_respond")
-    graph_builder.add_conditional_edges(
-        "query_or_respond",
-        tools_condition,
-    )
-    graph_builder.add_edge("tools", "generate")
-    graph_builder.add_edge("generate", END)
+    with ConnectionPool(
+        # Example configuration
+        conninfo=Config.SQLALCHEMY_DATABASE_URI,
+        max_size=20,
+        kwargs=connection_kwargs,
+    ) as pool:
+        checkpointer = PostgresSaver(pool)
 
-    graph = graph_builder.compile(checkpointer=memory)
+        # NOTE: you need to call .setup() the first time you're using your checkpointer
+        checkpointer.setup()
+        
+        graph_builder = StateGraph(MessagesState)
+        graph_builder.add_node("query_or_respond", partial(query_or_respond, llm=llm))
+        graph_builder.add_node(tools)
+        graph_builder.add_node("generate", partial(generate, llm=llm))
 
-    for msg, metadata in graph.stream(
-        {"messages": [{"role": "user", "content": input}]},
-        {"configurable": {"retriever": retriever, "thread_id": chat_args.conversation_id}},
-        stream_mode="messages",
-    ):
-        # print(msg.content + "," + metadata["langgraph_node"])
-        if (
-            msg.content
-            and not isinstance(msg, HumanMessage)
-            and metadata["langgraph_node"] in ["generate", "query_or_respond"]
+        graph_builder.set_entry_point("query_or_respond")
+        graph_builder.add_conditional_edges(
+            "query_or_respond",
+            tools_condition,
+        )
+        graph_builder.add_edge("tools", "generate")
+        graph_builder.add_edge("generate", END)
+
+        graph = graph_builder.compile(checkpointer=checkpointer)
+
+        for msg, metadata in graph.stream(
+            {"messages": [{"role": "user", "content": input}]},
+            {"configurable": {"retriever": retriever, "thread_id": chat_args.conversation_id}},
+            stream_mode="messages",
         ):
-            # print(msg.content, end="|", flush=True)
-            yield msg.content
+            # print(msg.content + "," + metadata["langgraph_node"])
+            if (
+                msg.content
+                and not isinstance(msg, HumanMessage)
+                and metadata["langgraph_node"] in ["generate", "query_or_respond"]
+            ):
+                # print(msg.content, end="|", flush=True)
+                yield msg.content
    
 @tool(response_format="content_and_artifact", parse_docstring=True)
 def retrieve(query: str, config: RunnableConfig):
