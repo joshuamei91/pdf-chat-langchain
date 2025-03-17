@@ -7,6 +7,7 @@ from langchain_core.messages import HumanMessage, AIMessage
 from langgraph.checkpoint.postgres import PostgresSaver
 from psycopg_pool import ConnectionPool
 from app.web.config import Config
+import boto3
 
 
 bp = Blueprint("conversation", __name__, url_prefix="/api/conversations")
@@ -20,6 +21,13 @@ def list_conversations(pdf):
         "autocommit": True,
         "prepare_threshold": 0,
     }
+
+    if Config.DEPLOYMENT_ENVIRONMENT == "dev":
+        session = boto3.Session()
+        client = session.client('rds')
+        token = client.generate_db_auth_token(DBHostname=Config.DB_ENDPOINT, Port=Config.DB_PORT, DBUsername=Config.DB_USER, Region=Config.REGION)
+        Config.SQLALCHEMY_DATABASE_URI = f"postgresql://{Config.DB_USER}:{token}@{Config.DB_ENDPOINT}:{Config.DB_PORT}/{Config.DB_NAME}"
+
     with ConnectionPool(
         conninfo=Config.SQLALCHEMY_DATABASE_URI,
         max_size=20,
